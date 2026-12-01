@@ -7,7 +7,7 @@ NextChapter is a full-stack book discovery app built with React, Vite, and FastA
 - **Book recommendations** use item-based collaborative filtering with cosine K-nearest neighbors. The API reranks candidates using shared reader ratings and groups editions of the same work.
 - **Catalog search and popular books** let you browse by title, open ISBN-level details, and find popular picks when a title has too little rating data for similar-book recommendations.
 - **Surprise Me!** spins through real catalog covers and reveals a book with its publication year and reader rating when available. The draw requires at least five explicit ratings and skips the previous pick.
-- **Personal reading lists** let signed-in readers save editions and mark them as Want to read, Reading, or Finished.
+- **Personal reading lists** let signed-in readers save editions, mark them as Want to read, Reading, or Finished, and keep a private note (up to 2,000 characters) beneath each book. Use Save note to save edits, or save an empty note to clear it.
 
 ## Local setup
 
@@ -41,6 +41,9 @@ Open JupyterLab from the repository root and run each notebook in order with the
 The API loads `book_metadata.csv`, `popularity_ranking.csv`, `knn_model.pkl`, `book_user_matrix.pkl`, `train_books.pkl`, and `book_to_idx.pkl` from `models/`. Surprise Me also reads `books_clean.csv` and `explicit_ratings.csv` from `data/processed/`. The notebooks create both output directories. Load model files only from a source you trust.
 
 ### 3. Configure accounts and reading lists
+
+Reading notes require migration `0004`. For an existing installation, run `python -m alembic -c backend/alembic.ini upgrade head` and restart the backend. Render runs migrations automatically using the existing start script.
+
 
 For public discovery only, skip to step 4. For account features, start MySQL and run the following as a MySQL administrator on a new local setup. Replace the password placeholder with your own password.
 

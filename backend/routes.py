@@ -21,7 +21,7 @@ from db_models import AuthThrottle, EmailVerification, ReadingEntry, User
 from email_delivery import send_verification_code
 from recommender import book_exists, get_book_info
 from schemas import (Account, GoogleLogin, Login, Register, VerificationRequest, VerifyEmail,
-                     ReadingItem, SaveBook, StatusUpdate)
+                     ReadingItem, SaveBook, ReadingUpdate)
 from surprise import draw_surprise
 
 router = APIRouter(prefix="/api")
@@ -315,7 +315,7 @@ def surprise_book(
 
 def reading_item(row):
     return ReadingItem(
-        id=row.id, isbn=row.isbn, reading_status=row.reading_status,
+        id=row.id, isbn=row.isbn, reading_status=row.reading_status, note=row.note,
         created_at=row.created_at, updated_at=row.updated_at, book=get_book_info(row.isbn),
     )
 
@@ -348,9 +348,10 @@ def save(body: SaveBook, user: CurrentUser, db: Db):
 
 
 @router.patch("/reading-list/{entry_id}", response_model=ReadingItem, dependencies=csrf)
-def update(entry_id: int, body: StatusUpdate, user: CurrentUser, db: Db):
+def update(entry_id: int, body: ReadingUpdate, user: CurrentUser, db: Db):
     row = owned_entry(entry_id, user, db)
-    row.reading_status = body.reading_status
+    for field, value in body.model_dump(exclude_unset=True).items():
+        setattr(row, field, value)
     db.flush()
     db.refresh(row)
     result = reading_item(row)

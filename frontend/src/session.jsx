@@ -64,6 +64,7 @@ export function SessionProvider({ children }) {
     logout: async () => { await api('/auth/logout', { method: 'POST' }); setUser(null); },
     add: isbn => mutate('/reading-list', 'POST', { isbn }),
     remove: id => mutate('/reading-list/' + id, 'DELETE'),
+    saveNote: (id, note) => mutate('/reading-list/' + id, 'PATCH', { note }),
     update: (id, reading_status) => mutate('/reading-list/' + id, 'PATCH', { reading_status }),
   };
   return <Session.Provider value={value}>{children}</Session.Provider>;

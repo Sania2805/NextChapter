@@ -62,6 +62,7 @@ class ReadingEntry(Base):
         .with_variant(mysql.ENUM(ReadingStatus), "mysql"),
         server_default="want_to_read",
     )
+    note: Mapped[str] = mapped_column(String(2000), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(server_default=text("CURRENT_TIMESTAMP"))
     updated_at: Mapped[datetime] = mapped_column(
         server_default=text("CURRENT_TIMESTAMP"), onupdate=func.current_timestamp()

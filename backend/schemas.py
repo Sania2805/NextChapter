@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, EmailStr, StringConstraints
+from pydantic import BaseModel, ConfigDict, EmailStr, StringConstraints, model_validator
 
 from db_models import ReadingStatus
 
@@ -40,6 +40,18 @@ class StatusUpdate(BaseModel):
     reading_status: ReadingStatus
 
 
+class ReadingUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reading_status: ReadingStatus | None = None
+    note: Annotated[str, StringConstraints(max_length=2000)] | None = None
+
+    @model_validator(mode="after")
+    def require_update(self):
+        if not self.model_fields_set or any(getattr(self, field) is None for field in self.model_fields_set):
+            raise ValueError("Provide a reading status or note; use an empty string to clear a note.")
+        return self
+
+
 class SaveBook(StatusUpdate):
     isbn: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)]
     reading_status: ReadingStatus = ReadingStatus.want_to_read
@@ -53,6 +65,7 @@ class Book(BaseModel):
 
 
 class ReadingItem(StatusUpdate):
+    note: str = ""
     id: int
     isbn: str
     created_at: datetime
