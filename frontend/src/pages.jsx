@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowRight, Bookmark, BookOpen, Compass, LogOut, Menu, Search, TrendingUp, X } from 'lucide-react';
+import { ArrowRight, Bookmark, Compass, LogOut, Menu, Search, TrendingUp, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { bookPath, Catalog, Cover, Feedback, Save, SearchBox, SectionHeading, signIn, useResource } from './components';
 import { emptyChoice, RecommendForm, RecommendationResults } from './recommendations';
@@ -18,7 +18,7 @@ const navigation = [
 
 function Brand() {
   return <Link className="brand" to="/">
-    <span className="brand-mark"><BookOpen size={22} aria-hidden="true" /></span> NextChapter
+    <span className="brand-mark"><img src="/assets/open-flower-book.png" alt="" /></span> NextChapter
   </Link>;
 }
 
@@ -62,13 +62,11 @@ function Header() {
   </header>;
 }
 
+const heroArtwork = 'books-and-coffee.png';
+
 function BookGraphic() {
   return <div className="book-graphic" aria-hidden="true">
-    <div className="graphic-book graphic-book-back" />
-    <div className="graphic-book graphic-book-front">
-      <BookOpen size={64} strokeWidth={1.5} />
-      <span className="graphic-lines" />
-    </div>
+    <img className="scrapbook-collage" src={`/assets/${heroArtwork}`} alt="" />
   </div>;
 }
 
@@ -139,9 +137,13 @@ function BookDetails({ isbn }) {
 const statuses = { want_to_read: 'Want to read', reading: 'Reading', finished: 'Finished' };
 
 function ListRow({ item }) {
-  const { update, remove } = useSession();
+  const { update, remove, saveNote } = useSession();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [note, setNote] = useState(item.note ?? '');
+  const [noteMessage, setNoteMessage] = useState('');
+  const [noteError, setNoteError] = useState(false);
+  useEffect(() => { setNote(item.note ?? ''); }, [item.note]);
   const [error, setError] = useState(false);
   async function change(action) {
     setBusy(true); setMessage('');
@@ -157,6 +159,22 @@ function ListRow({ item }) {
       onChange={e => change(() => update(item.id, e.target.value))}>
       {Object.entries(statuses).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select>
     <button className="button outline" disabled={busy} onClick={() => change(() => remove(item.id))}>Remove</button></div>
+    <form className="reading-note" onSubmit={async e => {
+      e.preventDefault(); setBusy(true); setNoteMessage('');
+      try { await saveNote(item.id, note); setNoteError(false); setNoteMessage('Note saved.'); }
+      catch (e) { setNoteError(true); setNoteMessage(e.message); }
+      finally { setBusy(false); }
+    }}>
+      <label htmlFor={'note-' + item.id}>A little note about this book</label>
+      <textarea id={'note-' + item.id} aria-label={'Your note about ' + item.book.title}
+        placeholder="A thought, a favorite line, something to remember…" rows={3} maxLength={2000}
+        value={note} disabled={busy} onChange={e => { setNote(e.target.value); setNoteMessage(''); }} />
+      <div className="note-actions">
+        <small>{note.length}/2000 · Only you can see this note</small>
+        <button type="submit" className="button outline" disabled={busy || note === (item.note ?? '')}>Save note</button>
+      </div>
+      {noteMessage && <small className={noteError ? 'error' : ''} role={noteError ? 'alert' : 'status'}>{noteMessage}</small>}
+    </form>
   </motion.li>;
 }
 
