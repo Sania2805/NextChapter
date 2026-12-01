@@ -60,6 +60,17 @@ Copy-Item backend/.env.example backend/.env
 .\.venv\Scripts\python.exe -m alembic -c backend/alembic.ini upgrade head
 ```
 
+### Configure Google sign-in
+
+Account creation and sign-in now require a verified Gmail or Google Workspace account. Password endpoints are disabled. Existing reading lists are retained: the verified Google owner of the matching email can claim the account. Old sessions are rejected.
+
+1. In [Google Cloud Console](https://console.cloud.google.com/apis/credentials), configure Google Auth Platform branding, audience and a **Web application** OAuth client. Add your Google account as a test user if the app is in testing.
+2. Add **Authorized JavaScript origins**: `http://localhost:5173`, `http://127.0.0.1:5173`, and your production frontend HTTPS origin. No redirect URI is required for this popup flow.
+3. Set `GOOGLE_CLIENT_ID` in `backend/.env` or your API host. Copy `frontend/.env.example` to `frontend/.env` and set `VITE_GOOGLE_CLIENT_ID` to the same value. This client ID is public; no client secret is needed.
+4. Install the updated `backend/requirements.txt`, run `python -m alembic -c backend/alembic.ini upgrade head`, restart the API, and restart/rebuild the frontend. Configure the frontend variable on Netlify before rebuilding as well.
+
+The server verifies Google's signature, audience, expiry and issuer, requires verified Google-hosted email, and binds accounts to Google's stable subject ID. Other email providers require an additional email verification flow and are currently rejected. See [Google's verification guidance](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token).
+
 ### 4. Run the API and frontend
 
 From the repository root, start FastAPI.
@@ -90,6 +101,7 @@ Open [NextChapter](http://127.0.0.1:5173) or the [FastAPI docs](http://127.0.0.1
 ## Checks
 
 - From `frontend/`, run `npm run build` to build the production frontend.
+- Run `.\.venv\Scripts\python.exe -m unittest discover -s backend -p test_auth.py` for isolated authentication regressions (Google token verification is mocked).
 - From the repository root, run `.\.venv\Scripts\python.exe backend/smoke_test.py` against a migrated **development** database. The script creates and cleans up disposable test accounts.
 - To check discovery without a database, open `/api/books/popular` and `/api/books/surprise` in the API docs, then try title search and Surprise Me in the app.
 

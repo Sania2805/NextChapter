@@ -6,6 +6,7 @@ import { bookPath, Catalog, Cover, Feedback, Save, SearchBox, SectionHeading, si
 import { emptyChoice, RecommendForm, RecommendationResults } from './recommendations';
 import { useSession } from './session';
 import { SurpriseMe } from './surprise';
+import { GoogleSignIn } from './google-signin';
 
 const navigation = [
   { to: '/', label: 'Discover', icon: Compass },
@@ -195,19 +196,14 @@ function Auth({ register }) {
     </nav>
     <h2>{register ? 'Create your account' : 'Sign in to NextChapter'}</h2>
     <p className="lede">{register ? 'Create an account to save books and track your reading.' : 'Sign in to pick up where you left off.'}</p>
-    <form onSubmit={async e => {
-      e.preventDefault(); setError(''); setBusy(true);
-      const body = Object.fromEntries(new FormData(e.currentTarget));
-      try { await authenticate(register ? 'register' : 'login', body); navigate(destination, { replace: true }); }
+    <p>Continue with Google to verify your email and securely access your reading list. New accounts are created automatically.</p>
+    <GoogleSignIn disabled={busy || checking} onCredential={async credential => {
+      setError(''); setBusy(true);
+      try { await authenticate('google', { credential }); navigate(destination, { replace: true }); }
       catch (e) { setError(e.message); } finally { setBusy(false); }
-    }}>
-      {register && <label>Username<input name="username" autoComplete="username" required minLength={2} maxLength={40} /></label>}
-      <label>Email<input name="email" type="email" autoComplete="email" required maxLength={254} /></label>
-      <label>Password<input name="password" type="password" autoComplete={register ? 'new-password' : 'current-password'} required minLength={register ? 12 : 1} maxLength={128} /></label>
-      {register && <small>Use at least 12 characters.</small>}
-      {error && <Feedback error>{error}</Feedback>}
-      <button className="button" disabled={busy || checking}>{busy ? 'One moment…' : register ? 'Create account' : 'Sign in'}</button>
-    </form>
+    }} />
+    {busy && <Feedback>Verifying your Google account...</Feedback>}
+    {error && <Feedback error>{error}</Feedback>}
   </div></section>;
 }
 

@@ -4,10 +4,11 @@ Use only a development or test database. No existing account is modified.
 """
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
+from unittest.mock import patch
 
 import jwt
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, select
+from sqlalchemy import delete
 
 from database import COOKIE_SECURE, JWT_SECRET, ORIGINS, Session
 from db_models import User
@@ -49,19 +50,22 @@ def run():
         assert request(a, "GET", f"/books/{pick['isbn']}", 200).json()["title"] == pick["title"]
         isbn = first_pick["isbn"]
 
-        password = uuid4().hex
+        subjects = []
         for client in (a, b):
-            body = {"username": "Smoke Reader", "email": f"smoke-{uuid4().hex}@example.com", "password": password}
-            emails.append(body["email"])
-            request(client, "POST", "/auth/register", 403, json=body)
-            response = request(client, "POST", "/auth/register", 201, headers=headers, json=body)
+            email = f"smoke-{uuid4().hex}@gmail.com"
+            subject = uuid4().hex
+            emails.append(email)
+            subjects.append(subject)
+            body = {"credential": "mock-google-token"}
+            claims = {"sub": subject, "email": email, "email_verified": True, "name": "Smoke Reader"}
+            request(client, "POST", "/auth/google", 403, json=body)
+            with patch("routes.GOOGLE_CLIENT_ID", "test-client"), patch("routes.id_token.verify_oauth2_token", return_value=claims):
+                response = request(client, "POST", "/auth/google", 200, headers=headers, json=body)
             assert "httponly" in response.headers["set-cookie"].lower()
             assert "password_hash" not in response.json()
-            request(client, "POST", "/auth/register", 409, headers=headers, json=body)
             request(client, "GET", "/auth/me", 200)
-        with Session() as db:
-            hashes = db.scalars(select(User.password_hash).where(User.email.in_(emails))).all()
-            assert len(hashes) == 2 and all(x.startswith("$argon2id$") for x in hashes)
+        request(other_device, "POST", "/auth/login", 410, headers=headers, json={"email": emails[0], "password": "anything"})
+        request(other_device, "POST", "/auth/register", 410, headers=headers, json={"email": emails[0], "password": "anything"})
 
         request(a, "POST", "/reading-list", 403, headers={**headers, "Origin": "https://untrusted.invalid"}, json={"isbn": isbn})
         entry = request(a, "POST", "/reading-list", 201, headers=headers, json={"isbn": isbn}).json()
@@ -80,8 +84,10 @@ def run():
         assert changed["reading_status"] == "reading"
         request(a, "POST", "/auth/logout", 204, headers=headers)
         request(a, "GET", "/auth/me", 401)
-        request(other_device, "POST", "/auth/login", 401, headers=headers, json={"email": emails[0], "password": "incorrect"})
-        request(other_device, "POST", "/auth/login", 200, headers=headers, json={"email": emails[0], "password": password})
+        with patch("routes.GOOGLE_CLIENT_ID", "test-client"), patch("routes.id_token.verify_oauth2_token", return_value={
+            "sub": subjects[0], "email": emails[0], "email_verified": True
+        }):
+            request(other_device, "POST", "/auth/google", 200, headers=headers, json={"credential": "mock-google-token"})
         assert request(other_device, "GET", "/reading-list", 200).json() == [changed]
         request(other_device, "DELETE", path, 204, headers=headers)
         assert request(other_device, "GET", "/reading-list", 200).json() == []

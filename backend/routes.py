@@ -1,24 +1,27 @@
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
+import secrets
+
 import jwt
+from google.oauth2 import id_token
+from google.auth.transport.requests import Request as GoogleRequest
+from google.auth.exceptions import GoogleAuthError
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
-from database import COOKIE_SECURE, JWT_SECRET, ORIGINS, get_db
+from database import COOKIE_SECURE, JWT_SECRET, GOOGLE_CLIENT_ID, ORIGINS, get_db
 from db_models import ReadingEntry, User
 from recommender import book_exists, get_book_info
-from schemas import Account, Login, ReadingItem, Register, SaveBook, StatusUpdate
+from schemas import Account, GoogleLogin, ReadingItem, SaveBook, StatusUpdate
 from surprise import draw_surprise
 
 router = APIRouter(prefix="/api")
 Db = Annotated[Session, Depends(get_db)]
 hasher = PasswordHasher()
-dummy_hash = hasher.hash("unused-login-verification")
 COOKIE = "__Host-nextchapter" if COOKIE_SECURE else "nextchapter_session"
 SURPRISE_COOKIE = "nextchapter_last_surprise"
 
@@ -37,7 +40,7 @@ def signing_key():
 def start_session(response, user, key):
     now = datetime.now(timezone.utc)
     token = jwt.encode(
-        {"sub": str(user.id), "iat": now, "exp": now + timedelta(hours=2), "iss": "nextchapter"},
+        {"sub": str(user.id), "iat": now, "exp": now + timedelta(hours=2), "iss": "nextchapter", "google_sub": user.google_sub},
         key, algorithm="HS256",
     )
     response.set_cookie(COOKIE, token, httponly=True, secure=COOKIE_SECURE, samesite="lax", path="/")
@@ -55,8 +58,8 @@ def current_user(request: Request, db: Db):
     except (jwt.InvalidTokenError, ValueError):
         raise HTTPException(401, "Your session has expired or is invalid. Sign in again.")
     user = db.get(User, user_id)
-    if user is None:
-        raise HTTPException(401, "Sign in again to continue.")
+    if user is None or not user.google_sub or claims.get("google_sub") != user.google_sub:
+        raise HTTPException(401, "Sign in again with Google to continue.")
     return user
 
 
@@ -75,29 +78,42 @@ def commit(db, conflict):
         raise
 
 
-@router.post("/auth/register", response_model=Account, status_code=201, dependencies=csrf)
-def register(body: Register, response: Response, db: Db):
-    key = signing_key()
-    user = User(username=body.username, email=body.email.lower(), password_hash=hasher.hash(body.password))
-    db.add(user)
-    commit(db, "An account with that email already exists.")
-    start_session(response, user, key)
-    return user
+@router.post("/auth/register", dependencies=csrf)
+@router.post("/auth/login", dependencies=csrf)
+def password_auth_disabled():
+    raise HTTPException(410, "Password sign-in has been replaced. Continue with Google to verify your email.")
 
 
-@router.post("/auth/login", response_model=Account, dependencies=csrf)
-def login(body: Login, response: Response, db: Db):
+@router.post("/auth/google", response_model=Account, dependencies=csrf)
+def google_login(body: GoogleLogin, response: Response, db: Db):
     key = signing_key()
-    user = db.scalar(select(User).where(User.email == body.email.lower()))
+    if not GOOGLE_CLIENT_ID:
+        raise HTTPException(503, "Google sign-in is not configured on the server.")
     try:
-        hasher.verify(user.password_hash if user else dummy_hash, body.password)
-    except VerifyMismatchError:
-        raise HTTPException(401, "Email or password is incorrect.")
+        claims = id_token.verify_oauth2_token(body.credential, GoogleRequest(), GOOGLE_CLIENT_ID)
+    except ValueError as exc:
+        raise HTTPException(401, "Google verification failed. Please sign in again.") from exc
+    except GoogleAuthError as exc:
+        raise HTTPException(503, "Google verification is temporarily unavailable. Try again.") from exc
+    email = claims.get("email", "").lower()
+    subject = claims.get("sub")
+    # Google is authoritative only for Gmail and verified Workspace addresses.
+    if (claims.get("email_verified") is not True or not subject or not email
+            or not (email.endswith("@gmail.com") or claims.get("hd"))):
+        raise HTTPException(403, "Use a verified Gmail or Google Workspace account.")
+    user = db.scalar(select(User).where(User.google_sub == subject))
     if user is None:
-        raise HTTPException(401, "Email or password is incorrect.")
-    if hasher.check_needs_rehash(user.password_hash):
-        user.password_hash = hasher.hash(body.password)
-        db.commit()
+        user = db.scalar(select(User).where(User.email == email).with_for_update())
+        if user is not None and user.google_sub not in (None, subject):
+            raise HTTPException(409, "This email is linked to another Google account.")
+        if user is None:
+            user = User(email=email, username=(claims.get("name") or email.split("@")[0])[:40],
+                        password_hash="")
+            db.add(user)
+        user.google_sub = subject
+        # Remove legacy credentials when the verified owner claims their account.
+        user.password_hash = hasher.hash(secrets.token_urlsafe(48))
+        commit(db, "Account changed during sign-in. Please try again.")
     start_session(response, user, key)
     return user
 

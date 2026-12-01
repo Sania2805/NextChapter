@@ -6,14 +6,8 @@ from pydantic import BaseModel, ConfigDict, EmailStr, StringConstraints
 from db_models import ReadingStatus
 
 
-class Login(BaseModel):
-    email: EmailStr
-    password: Annotated[str, StringConstraints(min_length=1, max_length=128)]
-
-
-class Register(Login):
-    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=40)]
-    password: Annotated[str, StringConstraints(min_length=12, max_length=128)]
+class GoogleLogin(BaseModel):
+    credential: Annotated[str, StringConstraints(min_length=1, max_length=8192)]
 
 
 class Account(BaseModel):

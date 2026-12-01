@@ -13,6 +13,7 @@ ORIGINS = [origin.strip() for origin in os.getenv(
 ).split(",") if origin.strip()]
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
 JWT_SECRET = os.getenv("JWT_SECRET", "")
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
 
 database_url = os.getenv("DATABASE_URL", "").strip()
 if database_url:
