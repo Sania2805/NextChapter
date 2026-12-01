@@ -7,6 +7,7 @@ import { emptyChoice, RecommendForm, RecommendationResults } from './recommendat
 import { useSession } from './session';
 import { SurpriseMe } from './surprise';
 import { GoogleSignIn } from './google-signin';
+import { api } from './api';
 
 const navigation = [
   { to: '/', label: 'Discover', icon: Compass },
@@ -178,6 +179,18 @@ function Auth({ register }) {
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [pending, setPending] = useState(null);
+  const [code, setCode] = useState('');
+  const [notice, setNotice] = useState('');
+  const [cooldown, setCooldown] = useState(0);
+  const [resendAt, setResendAt] = useState(0);
+  useEffect(() => {
+    if (!resendAt) return;
+    const tick = () => setCooldown(Math.max(0, Math.ceil((resendAt - Date.now()) / 1000)));
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [resendAt]);
   const next = params.get('next') || '/reading-list';
   const destination = /^\/(?![\/\\])/.test(next) ? next : '/reading-list';
   const authQuery = '?next=' + encodeURIComponent(destination);
@@ -196,14 +209,57 @@ function Auth({ register }) {
     </nav>
     <h2>{register ? 'Create your account' : 'Sign in to NextChapter'}</h2>
     <p className="lede">{register ? 'Create an account to save books and track your reading.' : 'Sign in to pick up where you left off.'}</p>
-    <p>Continue with Google to verify your email and securely access your reading list. New accounts are created automatically.</p>
+    {pending ? <form onSubmit={async e => {
+      e.preventDefault(); setError(''); setNotice(''); setBusy(true);
+      try {
+        await authenticate('verify-email', { challenge_id: pending.challenge_id, code });
+        navigate(destination, { replace: true });
+      } catch (e) { setError(e.message); } finally { setBusy(false); }
+    }}>
+      <p role="status">We sent a six-digit code to <strong>{pending.email}</strong>. It expires in 10 minutes.</p>
+      <label>Verification code<input name="code" inputMode="numeric" autoComplete="one-time-code"
+        pattern="[0-9]{6}" minLength={6} maxLength={6} required value={code}
+        onChange={e => setCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))} autoFocus disabled={busy} /></label>
+      <button className="button" disabled={busy || checking}>{busy ? 'Verifying...' : 'Verify email & create account'}</button>
+      <button className="button outline" type="button" disabled={busy || cooldown > 0} onClick={async () => {
+        setBusy(true); setError(''); setNotice('');
+        try {
+          const result = await api('/auth/resend', { method: 'POST', body: { challenge_id: pending.challenge_id } });
+          setResendAt(Date.now() + result.resend_after * 1000); setCode('');
+          setNotice('A new code has been sent. Use the most recent email.');
+        } catch (e) { setError(e.message); } finally { setBusy(false); }
+      }}>{cooldown > 0 ? `Resend code in ${cooldown}s` : 'Resend code'}</button>
+      <button className="text-link" type="button" disabled={busy} onClick={() => {
+        setPending(null); setCode(''); setError(''); setNotice('');
+      }}>Use a different email</button>
+    </form> : <form onSubmit={async e => {
+      e.preventDefault(); setError(''); setNotice(''); setBusy(true);
+      const body = Object.fromEntries(new FormData(e.currentTarget));
+      try {
+        if (register) {
+          const result = await api('/auth/register', { method: 'POST', body });
+          setPending({ ...result, email: body.email }); setCode('');
+          setResendAt(Date.now() + result.resend_after * 1000);
+        } else {
+          await authenticate('login', body); navigate(destination, { replace: true });
+        }
+      } catch (e) { setError(e.message); } finally { setBusy(false); }
+    }}>
+      {register && <label>Name<input name="username" autoComplete="name" required minLength={2} maxLength={40} disabled={busy} /></label>}
+      <label>Email<input name="email" type="email" autoComplete="email" required maxLength={254} disabled={busy} /></label>
+      <label>Password<input name="password" type="password" autoComplete={register ? 'new-password' : 'current-password'}
+        required minLength={register ? 12 : 1} maxLength={128} disabled={busy} /></label>
+      {register && <small>Use at least 12 characters. We will email you a code to verify your address.</small>}
+      <button className="button" disabled={busy || checking}>{busy ? 'One moment...' : register ? 'Send verification code' : 'Sign in'}</button>
+    </form>}
+    {notice && <Feedback>{notice}</Feedback>}
+    {error && <Feedback error>{error}</Feedback>}
+    <div className="auth-divider"><span>or continue faster with Google</span></div>
     <GoogleSignIn disabled={busy || checking} onCredential={async credential => {
       setError(''); setBusy(true);
       try { await authenticate('google', { credential }); navigate(destination, { replace: true }); }
       catch (e) { setError(e.message); } finally { setBusy(false); }
     }} />
-    {busy && <Feedback>Verifying your Google account...</Feedback>}
-    {error && <Feedback error>{error}</Feedback>}
   </div></section>;
 }
 

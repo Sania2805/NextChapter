@@ -232,3 +232,8 @@ select, .auth-card input { border: 1px solid var(--ink); border-radius: 7px; bac
   .list-controls { grid-column: 1 / -1; }
   .auth-card { width: calc(100% - 38px); margin-block: 28px; }
 }
+
+.auth-divider { display: flex; align-items: center; gap: 12px; margin: 26px 0 18px; color: var(--muted); font-size: .85rem; }
+.auth-divider::before, .auth-divider::after { content: ''; flex: 1; height: 1px; background: var(--muted); opacity: .35; }
+.auth-divider span { text-align: center; }
+.auth-card input[autocomplete="one-time-code"] { letter-spacing: .3em; font: 1.3rem var(--mono); }

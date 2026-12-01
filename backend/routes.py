@@ -2,26 +2,32 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 import secrets
+import hashlib
+import hmac
 
 import jwt
 from google.oauth2 import id_token
 from google.auth.transport.requests import Request as GoogleRequest
 from google.auth.exceptions import GoogleAuthError
 from argon2 import PasswordHasher
+from argon2.exceptions import VerificationError, InvalidHashError
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from sqlalchemy import select
+from sqlalchemy import select, delete
 from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from database import COOKIE_SECURE, JWT_SECRET, GOOGLE_CLIENT_ID, ORIGINS, get_db
-from db_models import ReadingEntry, User
+from db_models import AuthThrottle, EmailVerification, ReadingEntry, User
+from email_delivery import send_verification_code
 from recommender import book_exists, get_book_info
-from schemas import Account, GoogleLogin, ReadingItem, SaveBook, StatusUpdate
+from schemas import (Account, GoogleLogin, Login, Register, VerificationRequest, VerifyEmail,
+                     ReadingItem, SaveBook, StatusUpdate)
 from surprise import draw_surprise
 
 router = APIRouter(prefix="/api")
 Db = Annotated[Session, Depends(get_db)]
 hasher = PasswordHasher()
+dummy_hash = hasher.hash(secrets.token_urlsafe(32))
 COOKIE = "__Host-nextchapter" if COOKIE_SECURE else "nextchapter_session"
 SURPRISE_COOKIE = "nextchapter_last_surprise"
 
@@ -40,7 +46,7 @@ def signing_key():
 def start_session(response, user, key):
     now = datetime.now(timezone.utc)
     token = jwt.encode(
-        {"sub": str(user.id), "iat": now, "exp": now + timedelta(hours=2), "iss": "nextchapter", "google_sub": user.google_sub},
+        {"sub": str(user.id), "iat": now, "exp": now + timedelta(hours=2), "iss": "nextchapter", "google_sub": user.google_sub, "verified_session": 1},
         key, algorithm="HS256",
     )
     response.set_cookie(COOKIE, token, httponly=True, secure=COOKIE_SECURE, samesite="lax", path="/")
@@ -58,8 +64,12 @@ def current_user(request: Request, db: Db):
     except (jwt.InvalidTokenError, ValueError):
         raise HTTPException(401, "Your session has expired or is invalid. Sign in again.")
     user = db.get(User, user_id)
-    if user is None or not user.google_sub or claims.get("google_sub") != user.google_sub:
-        raise HTTPException(401, "Sign in again with Google to continue.")
+    if user is None or not user.email_verified:
+        raise HTTPException(401, "Verify your email and sign in to continue.")
+    if claims.get("verified_session") != 1 and not (
+        user.google_sub and claims.get("google_sub") == user.google_sub
+    ):
+        raise HTTPException(401, "Sign in again to continue.")
     return user
 
 
@@ -78,10 +88,152 @@ def commit(db, conflict):
         raise
 
 
-@router.post("/auth/register", dependencies=csrf)
-@router.post("/auth/login", dependencies=csrf)
-def password_auth_disabled():
-    raise HTTPException(410, "Password sign-in has been replaced. Continue with Google to verify your email.")
+def utcnow():
+    # Store UTC without offsets consistently across MySQL/PostgreSQL/SQLite.
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def secret_digest(value):
+    return hmac.new(signing_key().encode(), value.encode(), hashlib.sha256).hexdigest()
+
+
+def throttle(db, scopes):
+    now = utcnow()
+    rows = []
+    for scope, limit, seconds in sorted(scopes):
+        bucket = int(now.replace(tzinfo=timezone.utc).timestamp()) // seconds
+        key = secret_digest(f"rate:{scope}:{seconds}:{bucket}")
+        row = db.scalar(select(AuthThrottle).where(AuthThrottle.key == key).with_for_update())
+        if row is None:
+            try:
+                with db.begin_nested():
+                    row = AuthThrottle(key=key, count=0, expires_at=now + timedelta(seconds=seconds))
+                    db.add(row)
+                    db.flush()
+            except IntegrityError:
+                row = db.scalar(select(AuthThrottle).where(AuthThrottle.key == key).with_for_update())
+        if row.count >= limit:
+            db.rollback()
+            raise HTTPException(429, "Too many attempts. Please wait before trying again.")
+        rows.append(row)
+    for row in rows:
+        row.count += 1
+    db.execute(delete(AuthThrottle).where(AuthThrottle.expires_at < now))
+    db.commit()
+
+
+def email_budget(db, email, request):
+    ip = request.client.host if request.client else "unknown"
+    throttle(db, [(f"send-email:{email}", 1, 60), (f"send-email:{email}", 5, 3600),
+                  (f"send-ip:{ip}", 30, 3600)])
+
+
+def new_code(challenge):
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    challenge.code_hash = secret_digest(f"otp:{challenge.id}:{code}")
+    challenge.sent_at = utcnow()
+    challenge.expires_at = challenge.sent_at + timedelta(minutes=10)
+    challenge.attempts = 0
+    return code
+
+
+@router.post("/auth/register", status_code=202, dependencies=csrf)
+def register(body: Register, request: Request, db: Db):
+    signing_key()
+    email = body.email.lower()
+    email_budget(db, email, request)
+    user = db.scalar(select(User).where(User.email == email))
+    if user and user.email_verified:
+        raise HTTPException(409, "An account with this email already exists. Please sign in.")
+    # Pending registrations have no account and cannot access a reading list.
+    challenge = EmailVerification(id=secrets.token_urlsafe(32), email=email,
+                                  username=body.username, password_hash=hasher.hash(body.password))
+    code = new_code(challenge)
+    try:
+        db.add(challenge)
+        db.execute(delete(EmailVerification).where(EmailVerification.expires_at < utcnow() - timedelta(days=1)))
+        db.flush()
+        send_verification_code(email, code)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return {"challenge_id": challenge.id, "expires_in": 600, "resend_after": 60}
+
+
+@router.post("/auth/resend", status_code=202, dependencies=csrf)
+def resend(body: VerificationRequest, request: Request, db: Db):
+    challenge = db.get(EmailVerification, body.challenge_id)
+    if challenge is None:
+        raise HTTPException(400, "Start registration again to request a code.")
+    email = challenge.email
+    email_budget(db, email, request)
+    challenge = db.scalar(select(EmailVerification).where(
+        EmailVerification.id == body.challenge_id).with_for_update().execution_options(populate_existing=True))
+    if challenge is None or challenge.sent_at < utcnow() - timedelta(days=1):
+        raise HTTPException(400, "Start registration again to request a code.")
+    if challenge.sent_at > utcnow() - timedelta(seconds=60):
+        raise HTTPException(429, "Wait 60 seconds before requesting another code.")
+    code = new_code(challenge)
+    try:
+        send_verification_code(challenge.email, code)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return {"expires_in": 600, "resend_after": 60}
+
+
+@router.post("/auth/verify-email", response_model=Account, status_code=201, dependencies=csrf)
+def verify_email(body: VerifyEmail, request: Request, response: Response, db: Db):
+    key = signing_key()
+    ip = request.client.host if request.client else "unknown"
+    throttle(db, [(f"verify-ip:{ip}", 60, 3600)])
+    challenge = db.scalar(select(EmailVerification).where(
+        EmailVerification.id == body.challenge_id).with_for_update().execution_options(populate_existing=True))
+    if challenge is None or challenge.expires_at <= utcnow():
+        raise HTTPException(400, "Code expired or already used. Request a new code.")
+    if challenge.attempts >= 5:
+        raise HTTPException(429, "Too many incorrect codes. Request a new code.")
+    if not secrets.compare_digest(challenge.code_hash, secret_digest(f"otp:{challenge.id}:{body.code}")):
+        challenge.attempts += 1
+        db.commit()
+        raise HTTPException(400, "Incorrect verification code. Please try again.")
+    user = db.scalar(select(User).where(User.email == challenge.email).with_for_update())
+    if user and user.email_verified:
+        raise HTTPException(409, "This account already exists. Please sign in.")
+    if user is None:
+        user = User(email=challenge.email)
+        db.add(user)
+    user.username = challenge.username
+    user.password_hash = challenge.password_hash
+    user.email_verified = True
+    user.password_enabled = True
+    db.execute(delete(EmailVerification).where(EmailVerification.email == challenge.email))
+    commit(db, "This account already exists. Please sign in.")
+    start_session(response, user, key)
+    return user
+
+
+@router.post("/auth/login", response_model=Account, dependencies=csrf)
+def password_login(body: Login, request: Request, response: Response, db: Db):
+    key = signing_key()
+    email = body.email.lower()
+    ip = request.client.host if request.client else "unknown"
+    throttle(db, [(f"login-email:{email}", 15, 900), (f"login-ip:{ip}", 100, 900)])
+    user = db.scalar(select(User).where(User.email == email))
+    eligible = user is not None and user.email_verified and user.password_enabled
+    try:
+        hasher.verify(user.password_hash if eligible else dummy_hash, body.password)
+    except (VerificationError, InvalidHashError):
+        raise HTTPException(401, "Email or password is incorrect. For Google accounts, continue with Google.")
+    if not eligible:
+        raise HTTPException(401, "Email or password is incorrect.")
+    if hasher.check_needs_rehash(user.password_hash):
+        user.password_hash = hasher.hash(body.password)
+        db.commit()
+    start_session(response, user, key)
+    return user
 
 
 @router.post("/auth/google", response_model=Account, dependencies=csrf)
@@ -111,8 +263,10 @@ def google_login(body: GoogleLogin, response: Response, db: Db):
                         password_hash="")
             db.add(user)
         user.google_sub = subject
-        # Remove legacy credentials when the verified owner claims their account.
-        user.password_hash = hasher.hash(secrets.token_urlsafe(48))
+        # Keep passwords only when they were set through email verification.
+        if not user.password_enabled:
+            user.password_hash = hasher.hash(secrets.token_urlsafe(48))
+        user.email_verified = True
         commit(db, "Account changed during sign-in. Please try again.")
     start_session(response, user, key)
     return user

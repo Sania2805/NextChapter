@@ -62,7 +62,7 @@ Copy-Item backend/.env.example backend/.env
 
 ### Configure Google sign-in
 
-Account creation and sign-in now require a verified Gmail or Google Workspace account. Password endpoints are disabled. Existing reading lists are retained: the verified Google owner of the matching email can claim the account. Old sessions are rejected.
+Readers can register with a name, email and password, verify a six-digit email code, and then sign in with their password. Google sign-in remains available below the form. Google supports verified Gmail and Google Workspace accounts; email registration supports other email providers too. Existing reading lists are retained when the verified owner recovers an old unverified account. Unverified legacy passwords cannot sign in.
 
 1. In [Google Cloud Console](https://console.cloud.google.com/apis/credentials), configure Google Auth Platform branding, audience and a **Web application** OAuth client. Add your Google account as a test user if the app is in testing.
 2. Add **Authorized JavaScript origins**: `http://localhost:5173`, `http://127.0.0.1:5173`, and your production frontend HTTPS origin. No redirect URI is required for this popup flow.
@@ -70,6 +70,25 @@ Account creation and sign-in now require a verified Gmail or Google Workspace ac
 4. Install the updated `backend/requirements.txt`, run `python -m alembic -c backend/alembic.ini upgrade head`, restart the API, and restart/rebuild the frontend. Configure the frontend variable on Netlify before rebuilding as well.
 
 The server verifies Google's signature, audience, expiry and issuer, requires verified Google-hosted email, and binds accounts to Google's stable subject ID. Other email providers require an additional email verification flow and are currently rejected. See [Google's verification guidance](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token).
+
+### Configure email verification
+
+Email registration creates a pending challenge, not a user account. The account and session are created only after the correct six-digit code is entered. Codes expire after 10 minutes, allow five incorrect attempts, and are invalidated on resend or successful verification. Passwords use Argon2; code digests use HMAC with the server secret. Email and IP limits persist in the database across restarts and workers.
+
+1. Create a [Resend](https://resend.com/) account. Add a sending domain you own under Domains and add the DNS records Resend provides at your DNS host. Wait until the domain is verified. A Netlify subdomain alone does not give you control of the sending domain's DNS.
+2. Create a Resend API key with permission to send email from that domain.
+3. Set the following **backend-only** variables in `backend/.env` for local development and in **Render > Environment** for deployment:
+
+   ```dotenv
+   RESEND_API_KEY=re_REPLACE_WITH_YOUR_KEY
+   EMAIL_FROM=NextChapter <noreply@your-verified-domain.com>
+   ```
+
+   Resend's default test sender is restricted; use a verified domain to deliver codes to arbitrary readers. Never put the API key in a `VITE_` variable or commit it.
+4. Run `python -m alembic -c backend/alembic.ini upgrade head` against your configured database, then restart the backend. Render's existing start script runs this migration automatically on deployment. Revision `0003` adds verification state, pending challenges and rate-limit tables; it preserves accounts and reading lists. Google accounts remain verified; legacy accounts without Google verification must verify their email before setting a password. Google-only users continue using Google.
+5. Rebuild/deploy the frontend. On Create account, enter name, email and a password of at least 12 characters. Request the code, check your inbox/spam folder, and enter the latest six-digit code. After verification, sign out and confirm email/password sign-in works.
+
+No extra frontend environment variables are required for email registration. Google keeps its existing client ID configuration. If email delivery is not configured or fails, registration returns a clear error without creating a user or issuing a session. A pending verification is tied to the requesting page; after closing/reloading it, start registration again (send limits still apply). Resend is available after 60 seconds, with at most five email sends per address per hour. Codes and passwords are never logged or returned by the API. This flow does not add a forgot-password feature.
 
 ### 4. Run the API and frontend
 

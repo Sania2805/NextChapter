@@ -64,8 +64,8 @@ def run():
             assert "httponly" in response.headers["set-cookie"].lower()
             assert "password_hash" not in response.json()
             request(client, "GET", "/auth/me", 200)
-        request(other_device, "POST", "/auth/login", 410, headers=headers, json={"email": emails[0], "password": "anything"})
-        request(other_device, "POST", "/auth/register", 410, headers=headers, json={"email": emails[0], "password": "anything"})
+        request(other_device, "POST", "/auth/login", 401, headers=headers, json={"email": emails[0], "password": "anything"})
+        request(other_device, "POST", "/auth/register", 409, headers=headers, json={"username": "Smoke", "email": emails[0], "password": "a-long-password-for-smoke"})
 
         request(a, "POST", "/reading-list", 403, headers={**headers, "Origin": "https://untrusted.invalid"}, json={"isbn": isbn})
         entry = request(a, "POST", "/reading-list", 201, headers=headers, json={"isbn": isbn}).json()
